@@ -5,8 +5,7 @@ Remove non-admin members from a Telegram group, supergroup or broadcast channel.
 It uses [Telethon](https://codeberg.org/Lonami/Telethon) with a bot account. Telegram’s [MTProto API](https://core.telegram.org/method/channels.getParticipants) lets bots list existing participants. The [HTTP Bot API](https://core.telegram.org/bots/api#getchatmember) only looks up individual members by ID.
 
 ## Demo
-[Watch the 30-second demo](assets/member-cleanup.mp4) · 1080p · Simulated Telegram chat  
-<video controls playsinline preload="metadata" width="100%" src="assets/member-cleanup.mp4" aria-label="Telegram member cleanup walkthrough"><a href="assets/member-cleanup.mp4"><img src="assets/member-cleanup.gif" alt="An admin sends /cleanup, reviews 12 accounts in private and confirms a kick. The report shows 9 members removed and 3 admins kept" width="100%"></a></video>
+https://github.com/user-attachments/assets/78c0bf95-94b9-4be9-b136-c68c6be55186
 
 ## Run with Docker Compose
 1. Create a bot with [@BotFather](https://t.me/BotFather) and save its token.
