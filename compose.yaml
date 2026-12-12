@@ -1,0 +1,13 @@
+services:
+  bot:
+    build: .
+    environment:
+      API_ID: ${API_ID:?Set API_ID in .env}
+      API_HASH: ${API_HASH:?Set API_HASH in .env}
+      BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN in .env}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

@@ -1,215 +1,290 @@
-# (c) EDM115 - 2022
-
-import os
+# (c) EDM115 - 2026
+import asyncio
+import io
 import logging
-from asyncio import sleep
-from datetime import datetime, timedelta
+import os
+import re
+import secrets
+from dataclasses import dataclass, field
+from time import monotonic
 
-from pyrogram import Client, enums, filters
-from pyrogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, Message
-from pyrogram.errors import FloodWait, RPCError
+from telethon import Button, TelegramClient, errors, events, functions, types, utils
+from telethon.sessions import MemorySession
 
-from config import *
+from moderation import Action, Cleanup, CleanupError, Report
 
-banbot = Client(
-        "banbot",
-        api_id = Config.API_ID,
-        api_hash = Config.API_HASH,
-        bot_token = Config.BOT_TOKEN,
-        sleep_threshold = 10
-    )
+log = logging.getLogger(__name__)
+PREVIEW_SECONDS = 300
+ACTION_ICONS = {"kick": "🚪", "ban": "🚫"}
+HELP = """Remove non-admin members from a group or channel
 
-"""
-async def setCommands():
-    banbot.set_bot_commands([
-        BotCommand("start", "Useless"),
-        BotCommand("help", "Useful"),
-        BotCommand("fusrodah", "Actually what you need"),
-        BotCommand("log", "For pro users only")])
-"""
+Give the bot permission to ban members, then send /cleanup in the chat
+In private, use /cleanup @username or /cleanup -1001234567890
 
-logging.basicConfig(
-    level=logging.INFO,
-    handlers=[logging.FileHandler('logs.txt'), logging.StreamHandler()],
-    format="%(asctime)s - %(levelname)s - %(name)s - %(threadName)s - %(message)s"
-)
-LOGGER = logging.getLogger(__name__)
-logging.getLogger("pyrogram").setLevel(logging.WARN)
+Only admins with permission to ban members can confirm. You’ll see the chat name and member count first
+Owners and admins stay, including bots with admin rights"""
+COMMAND = re.compile(r"/(start|help|cleanup)(?:@(\w+))?(?:\s+(.+))?", re.IGNORECASE)
 
-@banbot.on_message(filters.command("start"))
-async def start_bot(_, message: Message):
-    await message.reply_text(text="**Hello {} 👋**".format(message.from_user.mention), disable_web_page_preview=True)
 
-@banbot.on_message(filters.command("log"))
-async def send_logs(_, message: Message):
-    with open('logs.txt', 'rb') as doc_f:
-        try:
-            await banbot.send_document(
-                chat_id=message.chat.id,
-                document=doc_f,
-                file_name=doc_f.name,
-                reply_to_message_id=message.id
-            )
-            LOGGER.info(f"Log file sent to {message.from_user.id}")
-        except FloodWait as e:
-            await sleep(e.x)
-        except RPCError as e:
-            message.reply_text(e, quote=True)
-            LOGGER.warn(f"Error in /log : {e}")
+@dataclass
+class Preview:
+    cleanup: Cleanup
+    message: types.Message
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(12))
+    action: Action | None = None
+    running: bool = False
+    expires: float = field(default_factory=lambda: monotonic() + PREVIEW_SECONDS)
 
-@banbot.on_message(filters.command("help"))
-async def help_me(_, message: Message):
-    await message.reply_text(text="""
-Here is the help :
+    def button(self, label: str, choice: str):
+        return Button.inline(label, f"{self.token}:{choice}")
 
---Preconditions :--
-    • Be an admin
-    • Have "Ban members" rights
-    • Same conditions for me, the bot
+    def options(self):
+        actions = [self.button(f"{ACTION_ICONS['kick']} Kick", "kick")]
+        if not self.cleanup.basic:
+            actions.append(self.button(f"{ACTION_ICONS['ban']} Ban", "ban"))
+        return [actions, [self.button("Cancel", "cancel")]]
 
---Usage :--
-    • Send `/fusrodah`
-    • Choose if you want to **Ban** or **Kick all** the members excepting the admins
-    • Let the bot do its job
-    • If some errors happened, check the errors text file to manually ban/kick those users ID's
-
---Help :--
-    You can contact the support here : **@EDM115_chat**
-    Subscribe for more : **@EDM115bots**
-    Source code : https://github.com/EDM115/ban-all-except-admins
-    """)
-
-class Buttons:
-    CONFIRMATION = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("Kick 🚪", callback_data="kick"),
-                InlineKeyboardButton("Ban 🕳", callback_data="ban")
-            ],
-            [
-                InlineKeyboardButton("Cancel ❌", callback_data="nope")
-            ]
-        ])
-
-class Text:
-    PROCESSING = """
-Retrieving members of the chat… {}
-Comparing with the admins of the chat… {}
-{} members… {}/{} ({} errors)
-    """
-
-@banbot.on_callback_query()
-async def callbacks(banbot: Client, query: CallbackQuery):
-    cid = query.message.chat.id
-    uid = query.from_user.id
-    qid = query.message.id
-    if query.data == "nope":
-        return await query.edit_message_text("❌ Successfully canceled your task ✅")
-    elif query.data == "kick":
-        await justdoit("Kicking", 0, cid, uid, qid)
-    elif query.data == "ban":
-        await justdoit("Banning", 1, cid, uid, qid)
-
-async def justdoit(text, mode, chat, user, query):
-    await banbot.delete_messages(chat_id=chat, message_ids=query)
-    memberslist = []
-    action = banbot.send_message(chat_id=chat, text="`Processing… ⏳`")
-    await action.edit(Text.PROCESSING.format("⏳", "⏳", text, 0, 0, 0))
-    async for member in banbot.get_chat_members(chat_id=chat):
-        memberslist.append(member)
-        await action.edit(Text.PROCESSING.format(len(memberslist) + " members found", "⏳", text, 0, 0, 0))
-    memberscount = len(memberslist)
-    adminscount = len(adminlist)
-    for member in range(memberscount):
-        if memberslist[member] in adminlist:
-            memberslist.pop(member)
-    actioncount = memberscount - adminscount
-    donecount = 0
-    errorcount = 0
-    errorlist = []
-    await action.edit(Text.PROCESSING.format(memberscount + " members found", "Done ✅", text, donecount, actioncount, errorcount))
-    for member in range(actioncount):
-        try:
-            useraction = memberslist[member].user.id
-            if mode == 0:
-                await banbot.ban_chat_member(chat_id=chat, user_id=useraction, until_date=datetime.now() + timedelta(seconds=31))
-            elif mode == 1:
-                await banbot.ban_chat_member(chat_id=chat, user_id=useraction)
-            donecount+=1
-        except FloodWait as f:
-            await sleep(f.x)
-            member-=1
-        except Exception as e:
-            LOGGER.warning(e)
-            donecount+=1
-            errorcount+=1
-            errrorlist.append(useraction)
-        await action.edit(Text.PROCESSING.format(memberscount + " members found", "Done ✅", text, donecount, actioncount, errorcount))
-    if len(errorlist) > 0:
-        errorfile = open(f"errors_{chat}.txt", "w")
-        for item in errorlist:
-            errorfile.write(item + "\n")
-        errorfile.close()
-        with open(f"errors_{chat}.txt", "rb") as doc_f:
-            try:
-                await banbot.send_document(
-                    chat_id=chat,
-                    document=doc_f,
-                    file_name=doc_f.name
-                )
-                LOGGER.info(f"Log file sent to {chat}")
-            except FloodWait as e:
-                await sleep(e.x)
-            except RPCError as e:
-                message.reply_text(e, quote=True)
-                LOGGER.warn(f"Error in /log : {e}")
-        return await action.edit(f"Done ✅\nBanned {donecount} users, with {errorcount} errors. Check the file above to know which User ID's we failed to process")
-    return await action.edit(f"Done ✅\nBanned {donecount} users")
-
-@banbot.on_message(filters.command("fusrodah")) # & filters.group
-async def being_devil(_, message: Message):
-    if message.chat.type == enums.ChatType.GROUP or message.chat.type == enums.ChatType.SUPERGROUP:
-        starter = message.from_user.id
-        cid = message.chat.id
-        LOGGER.info(f"{starter} started a task in {cid}")
-        adminlist = []
-        async for admin in banbot.get_chat_members(chat_id=cid, filter=enums.ChatMembersFilter.ADMINISTRATORS):
-            adminlist.append(admin)
-        global adminlist2
-        adminlist2 = adminlist.copy()
-        for admin2 in adminlist:
-            userinfo = adminlist[admin2]
-            if userinfo.id != starter:
-                adminlist.remove(userinfo) # or adminlist.pop(admin2)
-            else:
-                adminlist.append(starter)
-        if starter in adminlist:
-            admin3 = adminlist[0]
-            if admin3.privileges.can_restrict_members == True:
-                botid = Config.BOT_TOKEN.split(":")[0]
-                selfuser = await banbot.get_chat_member(chat_id=cid, user_id=botid)
-                if selfuser.privileges.can_restrict_members == True:
-                    await message.reply("Confirm your action bro\nChoose either :\n• Kick all members except the admins\n• **Ban** all members except the admins\n• Cancel your task", reply_markup=Buttons.CONFIRMATION)
-                else:
-                    LOGGER.warning("Bot cannot ban members")
-                    return message.reply("You need to add me as admin with the following scope : `can_restrict_members`\n__(Turn on \"Ban members\")__")
-            else:
-                LOGGER.warning("User cannot ban members")
-                return message.reply("You are admin, but… You're missing the following scope : `can_restrict_members`\nAsk to a higher admin to give you the ability to ban members")
+    def description(self):
+        job = self.cleanup
+        scope = f"{job.label}\n{job.coverage}\nEligible for removal : {len(job.targets)}\nOwners and admins stay, including admin bots"
+        if job.basic:
+            effect = "Kicked members can be invited back"
         else:
-            LOGGER.warning("Not admin")
-            return message.reply("You aren't admin 😐 Don't mess around with me")
-    else:
-        LOGGER.warning("Not in group")
-        return message.reply("Bruh, do it in a group 😐\nI might be able to do it in channels soon, however I don't see any interest in it. PM **@EDM115** for requesting that feature")
+            effect = "Kick — members can rejoin after 2 minutes\nBan — members can only rejoin if unbanned"
+        return f"{scope}\n\n{effect}\n\nChoose an action and confirm within 5 minutes"
 
-# check if admin performed it
-# check admin rights
-# confirm by buttons
-# start doing it
-# note banned user ID’s in a log txt file
-# retry on FloodWait
-# send the log file to initiator (private)
-# send message with stats
+    async def execute(self):
+        job = self.cleanup
+        total = len(job.targets)
+        heading = f"{self.action.title()} · {job.label}"
+        stop = self.button("⏹️ Stop", "stop")
 
-LOGGER.info("Bot started")
-banbot.run()
+        async def progress(report: Report):
+            await self.message.edit(
+                f"{heading}\n🔄 In progress…\n\n{report.summary(total)}", buttons=stop
+            )
+
+        await progress(Report())
+        report = await job.run(self.action, progress)
+        result = report.reason or (
+            "⚠️ Finished with errors" if report.failures else "✅ Finished"
+        )
+        await self.message.edit(
+            f"{heading}\n{result}\n\n{report.summary(total)}", buttons=None
+        )
+        if report.failures:
+            rows = [f"{uid}\t{error}\n" for uid, error in report.failures.items()]
+            file = io.BytesIO(("user_id\terror\n" + "".join(rows)).encode())
+            file.name = "failures.tsv"
+            await self.message.respond(
+                file=file, message="Members Telegram could not remove"
+            )
+
+
+class Bot:
+    def __init__(self, client: TelegramClient, me: types.User):
+        self.client = client
+        self.me = me
+        self.pending: dict[str, Preview] = {}
+        self.busy: set[int] = set()
+
+    def discard(self, preview: Preview):
+        if self.pending.pop(preview.token, None):
+            self.busy.discard(utils.get_peer_id(preview.cleanup.chat))
+
+    def expire(self, token: str):
+        preview = self.pending.get(token)
+        if preview and not preview.running:
+            self.discard(preview)
+
+    async def command(self, event):
+        match = COMMAND.fullmatch(event.raw_text.strip())
+        if not match:
+            return
+        command, username, arg = match.groups()
+        if username and username.casefold() != self.me.username.casefold():
+            return
+        if not event.is_private:
+            link = f"https://t.me/{self.me.username}?start=cleanup_{event.chat_id}"
+            if command.lower() == "cleanup":
+                await event.respond(
+                    "Admins can review this chat in private",
+                    buttons=Button.url("🔒 Review members", link),
+                )
+            elif event.is_group:
+                await event.respond("Send /cleanup to review this group in private")
+            return
+
+        if command.lower() == "start" and arg and arg.startswith("cleanup_"):
+            arg = arg.removeprefix("cleanup_")
+        elif command.lower() != "cleanup":
+            return await event.respond(HELP)
+        if not arg or not re.fullmatch(r"@[a-zA-Z0-9_]{1,32}|-[1-9][0-9]{0,15}", arg):
+            return await event.respond(HELP)
+
+        message = await event.respond("⏳ Checking permissions and loading members…")
+        try:
+            target = int(arg) if arg.startswith("-") else arg
+            chat = await self.client.get_entity(target)
+            if not isinstance(chat, (types.Chat, types.Channel)) or getattr(
+                chat, "migrated_to", None
+            ):
+                raise CleanupError("Choose an active group or channel")
+            if isinstance(target, int) and utils.get_peer_id(chat) != target:
+                raise CleanupError("Could not verify the chat ID")
+            actor = await event.get_input_sender()
+            if (
+                not isinstance(actor, types.InputPeerUser)
+                or actor.user_id != event.sender_id
+            ):
+                raise CleanupError("Open the bot from your own Telegram account")
+            await self.review(Cleanup(self.client, chat, actor, self.me.id), message)
+        except CleanupError as exc:
+            await message.edit(str(exc))
+        except errors.FloodWaitError as exc:
+            await message.edit(
+                f"⏳ Telegram rate limit reached — retry in {exc.seconds} seconds"
+            )
+        except (errors.RPCError, ValueError, TypeError, KeyError) as exc:
+            log.warning("Could not open preview: %s", type(exc).__name__)
+            await message.edit(
+                "⚠️ Could not access this chat. Check its ID or username and the bot’s admin rights"
+            )
+
+    async def review(self, job: Cleanup, message):
+        chat_id = utils.get_peer_id(job.chat)
+        if chat_id in self.busy:
+            raise CleanupError("This chat already has a pending review or cleanup")
+        self.busy.add(chat_id)
+        try:
+            await job.scan()
+            if not job.targets:
+                raise CleanupError(
+                    f"{job.label}\n{job.coverage}\nNo eligible members found"
+                )
+            preview = Preview(job, message)
+            await message.edit(preview.description(), buttons=preview.options())
+            self.pending[preview.token] = preview
+            asyncio.get_running_loop().call_later(
+                PREVIEW_SECONDS, self.expire, preview.token
+            )
+        except BaseException:
+            self.busy.discard(chat_id)
+            raise
+
+    async def callback(self, event):
+        token, _, choice = event.data.decode("ascii", "ignore").partition(":")
+        preview = self.pending.get(token)
+        if (
+            not preview
+            or not event.is_private
+            or event.sender_id != preview.cleanup.actor.user_id
+            or event.chat_id != event.sender_id
+            or event.message_id != preview.message.id
+        ):
+            return await event.answer(
+                "Review unavailable — send /cleanup again", alert=True
+            )
+        if preview.running:
+            if choice == "stop":
+                preview.cleanup.stop.set()
+                return await event.answer("Stopping after the current request…")
+            return await event.answer("Cleanup already started")
+        if monotonic() >= preview.expires:
+            self.discard(preview)
+            return await event.answer(
+                "Review expired — send /cleanup again", alert=True
+            )
+
+        # Claim each transition before the first await so duplicate callbacks cannot start a second run
+        job = preview.cleanup
+        if choice == "cancel":
+            self.discard(preview)
+            await event.answer()
+            await preview.message.edit(
+                "Cancelled — no members were removed", buttons=None
+            )
+        elif not preview.action and (
+            choice == "kick" or (choice == "ban" and not job.basic)
+        ):
+            preview.action = choice
+            await event.answer()
+            label = "Permanently ban" if choice == "ban" else "Kick"
+            targets = "the only eligible member" if len(job.targets) == 1 else f"all {len(job.targets)} eligible members"
+            await preview.message.edit(
+                f"{job.label}\n{label} {targets}?\nOwners and admins stay",
+                buttons=[
+                    preview.button(
+                        f"{ACTION_ICONS[choice]} Confirm {choice}", f"confirm-{choice}"
+                    ),
+                    preview.button("Cancel", "cancel"),
+                ],
+            )
+        elif preview.action and choice == f"confirm-{preview.action}":
+            preview.running = True
+            try:
+                await event.answer()
+                await preview.execute()
+            except Exception:
+                log.exception(
+                    "Cleanup interrupted for chat %s", utils.get_peer_id(job.chat)
+                )
+                await event.respond(
+                    "⚠️ Cleanup interrupted. Some members may have been removed. Run /cleanup for a fresh review"
+                )
+            finally:
+                self.discard(preview)
+        else:
+            await event.answer("Use the current buttons")
+
+
+async def main():
+    api_id = os.getenv("API_ID", "").strip()
+    api_hash = os.getenv("API_HASH", "").strip()
+    token = os.getenv("BOT_TOKEN", "").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", api_id) or int(api_id) > 2**31 - 1:
+        raise SystemExit("Set API_ID to the numeric app ID from my.telegram.org.")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
+        raise SystemExit("Set API_HASH to the app hash from my.telegram.org.")
+    if not re.fullmatch(r"[0-9]+:[\w-]+", token):
+        raise SystemExit("Set BOT_TOKEN to the token from @BotFather.")
+
+    client = TelegramClient(
+        MemorySession(), int(api_id), api_hash, flood_sleep_threshold=0
+    )
+    client.parse_mode = None
+    try:
+        await client.start(bot_token=token)
+        me = await client.get_me()
+        bot = Bot(client, me)
+        client.add_event_handler(
+            bot.command, events.NewMessage(incoming=True, forwards=False, pattern=r"^/")
+        )
+        client.add_event_handler(
+            bot.callback, events.CallbackQuery(pattern=rb"^[\w-]+:")
+        )
+        commands = [
+            types.BotCommand("cleanup", "Review non-admin members"),
+            types.BotCommand("help", "Show permissions and usage"),
+            types.BotCommand("start", "Get started"),
+        ]
+        try:
+            await client(
+                functions.bots.SetBotCommandsRequest(
+                    types.BotCommandScopeDefault(), "", commands
+                )
+            )
+        except errors.RPCError as exc:
+            log.warning("Could not update the command menu: %s", type(exc).__name__)
+        log.info("Listening as @%s", me.username)
+        await client.run_until_disconnected()
+    finally:
+        await client.disconnect()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    logging.getLogger("telethon").setLevel(logging.WARNING)
+    asyncio.run(main())

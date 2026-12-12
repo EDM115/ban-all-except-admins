@@ -1,41 +1,16 @@
 {
-    "name": "Ban/Kick all users except admins",
-    "description": "The title is explicit",
-    "keywords": [
-        "telegram",
-        "ban",
-        "kick",
-        "managment",
-        "bot"
-    ],
-    "website": "https://t.me/EDM115bots",
-    "repository": "https://github.com/EDM115/ban-all-except-admins",
-    "success_url": "https://t.me/EDM115bots",
-    "env": {
-        "API_ID": {
-            "description": "Your API_ID from my.telegram.org",
-            "required": true
-        },
-        "API_HASH": {
-            "description": "Your API_HASH from my.telegram.org",
-            "required": true
-        },
-        "BOT_TOKEN": {
-            "description": "Your Bot Token From @BotFather",
-            "required": true
-        }
-    },
-    "addons": [],
-    "buildpacks": [
-        {
-            "url": "heroku/python"
-        }
-    ],
-    "formation": {
-        "worker": {
-            "quantity": 1,
-            "size": "free"
-        }
-    },
-    "stack": "container"
+  "name": "Telegram member cleanup",
+  "description": "Review and remove non-admin members from Telegram groups and channels",
+  "website": "https://t.me/EDM115bots",
+  "keywords": ["telegram", "moderation", "bot"],
+  "repository": "https://github.com/EDM115/ban-all-except-admins",
+  "stack": "container",
+  "env": {
+    "API_ID": { "description": "API ID from my.telegram.org/apps" },
+    "API_HASH": { "description": "API hash from my.telegram.org/apps" },
+    "BOT_TOKEN": { "description": "Bot token from @BotFather" }
+  },
+  "formation": {
+    "worker": { "quantity": 1, "size": "basic" }
+  }
 }

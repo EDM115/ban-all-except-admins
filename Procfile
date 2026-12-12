@@ -1,1 +1,0 @@
-banbot: bash start.sh

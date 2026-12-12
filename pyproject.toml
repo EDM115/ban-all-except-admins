@@ -1,0 +1,12 @@
+[project]
+name = "ban-all-except-admins"
+version = "1.0.0"
+description = "Telegram membership cleanup for groups and channels"
+requires-python = ">=3.14"
+dependencies = ["telethon>=1.46,<2"]
+
+[dependency-groups]
+dev = ["ruff>=0.14"]
+
+[tool.ruff.lint]
+extend-select = ["I", "UP", "B", "ASYNC"]

@@ -1,0 +1,10 @@
+.venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+.ruff_cache/
+*.session*
+*.log
+logs.txt
+errors_*.txt
